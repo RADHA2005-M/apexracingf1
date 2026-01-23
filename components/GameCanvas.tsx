@@ -1,8 +1,8 @@
 
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { GAME_CONSTANTS } from '../constants';
+import { GAME_CONSTANTS, AI_DRIVERS } from '../constants';
 import { Engine } from '../gameEngine';
-import { Track, Car, RaceState, TrackType } from '../types';
+import { Track, Car, RaceState, TrackType, OpponentState } from '../types';
 import { audioService } from '../services/audioService';
 
 interface GameCanvasProps {
@@ -13,14 +13,29 @@ interface GameCanvasProps {
   isPaused: boolean;
 }
 
+interface Particle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  life: number;
+  maxLife: number;
+  size: number;
+  color: string;
+  alpha: number;
+  type: 'smoke' | 'exhaust' | 'heat' | 'spark' | 'dirt';
+  wobble?: number;
+}
+
 const GameCanvas: React.FC<GameCanvasProps> = ({ track, car, onFinish, onUpdate, isPaused }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const requestRef = useRef<number>();
+  const requestRef = useRef<number>(undefined);
   const lastGear = useRef<number>(1);
   const [countdown, setCountdown] = useState<number | string | null>(null);
   const countdownRef = useRef<number | string | null>(null);
 
-  const stats = car.stats;
+  const stats = car?.stats || { engine: 1, tires: 1, aero: 1, brakes: 1, boost: 1, suspension: 1, handling: 1 };
+
   const stateRef = useRef<RaceState>({
     distance: 0,
     speed: 0,
@@ -37,13 +52,55 @@ const GameCanvas: React.FC<GameCanvasProps> = ({ track, car, onFinish, onUpdate,
     shake: 0,
     rpm: 800,
     gear: 1,
-    damage: 0
+    damage: 0,
+    opponents: []
   });
+
+  // Cinematic variables
+  const cameraInertiaX = useRef(0);
+  const fovWarp = useRef(1);
+  const cameraVibration = useRef(0);
+  const heatHazeTimer = useRef(0);
 
   const keys = useRef<Record<string, boolean>>({});
   const segments = useRef<any[]>([]);
   const trackLength = useRef(0);
-  const particles = useRef<{x: number, y: number, vx: number, vy: number, life: number, size: number, color: string, alpha: number, type?: string}[]>([]);
+  const particles = useRef<Particle[]>([]);
+
+  const addParticle = useCallback((x: number, y: number, color: string, type: Particle['type'] = 'exhaust', options: Partial<Particle> = {}) => {
+    let life = options.life || (type === 'smoke' ? 1.5 : 0.4);
+    particles.current.push({
+      x, y,
+      vx: options.vx ?? (Math.random() - 0.5) * (type === 'smoke' ? 100 : 40),
+      vy: options.vy ?? (Math.random() * (type === 'smoke' ? -150 : 80)),
+      life,
+      maxLife: life,
+      size: options.size ?? (type === 'smoke' ? 10 + Math.random() * 20 : 4 + Math.random() * 8),
+      color,
+      alpha: options.alpha ?? 1,
+      type,
+      wobble: Math.random() * Math.PI * 2
+    });
+  }, []);
+
+  const initOpponents = useCallback(() => {
+    const opponents: (OpponentState & { targetPosition: number, laneChangeTimer: number })[] = AI_DRIVERS.map((driver, i) => {
+      const startDist = (i + 1) * 1200;
+      return {
+        id: `ai-${i}`,
+        name: driver.name,
+        color: driver.color,
+        distance: startDist,
+        position: (i % 2 === 0 ? -0.45 : 0.45),
+        speed: 8000 + Math.random() * 3000,
+        steeringAngle: 0,
+        isPassed: false,
+        targetPosition: (i % 2 === 0 ? -0.5 : 0.5),
+        laneChangeTimer: 5 + Math.random() * 10
+      };
+    }) as any;
+    stateRef.current.opponents = opponents;
+  }, []);
 
   const resetTrack = useCallback(() => {
     const segs: any[] = [];
@@ -62,15 +119,15 @@ const GameCanvas: React.FC<GameCanvasProps> = ({ track, car, onFinish, onUpdate,
       };
 
       const prob = Math.random();
-      if (prob > 0.8) {
+      if (prob > 0.85) {
         const side = Math.random() > 0.5 ? 1 : -1;
         let sprite;
         if (track.type === TrackType.FOREST) {
-          sprite = { type: 'tree', w: 200, h: 400 + Math.random() * 200, color: '#1B3022', x: side * (1.5 + Math.random() * 2) };
+          sprite = { type: 'tree', w: 300, h: 600 + Math.random() * 300, color: '#0d1a10', x: side * (2.2 + Math.random() * 3) };
         } else if (track.type === TrackType.CITY || track.type === TrackType.NIGHT) {
-          sprite = { type: 'building', w: 400, h: 600 + Math.random() * 1000, color: '#333', x: side * 2.5 };
+          sprite = { type: 'building', w: 500, h: 800 + Math.random() * 2000, color: '#111', x: side * 3.5 };
         } else if (track.type === TrackType.DESERT) {
-          sprite = { type: 'dune', w: 1200, h: 400, color: '#C2B280', x: side * 4 };
+          sprite = { type: 'dune', w: 2000, h: 500, color: '#3e352a', x: side * 6 };
         }
         if (sprite) segment.sprites.push(sprite);
       }
@@ -83,13 +140,13 @@ const GameCanvas: React.FC<GameCanvasProps> = ({ track, car, onFinish, onUpdate,
       for (let i = 0; i < leave; i++) addSegment(Engine.easeInOut(curve, 0, i / leave), Engine.easeInOut(y, 0, i / leave));
     };
 
-    const totalSectors = Math.floor(track.length / 100);
-    for (let s = 0; s < totalSectors; s++) {
-      addRoad(40, 80, 40, (Math.random() - 0.5) * 8, (Math.random() - 0.5) * 1000);
+    for (let s = 0; s < 100; s++) {
+      addRoad(40, 80, 40, (Math.random() - 0.5) * 12, (Math.random() - 0.5) * 1500);
     }
     segments.current = segs;
     trackLength.current = segs.length * GAME_CONSTANTS.SEGMENT_LENGTH;
-  }, [track]);
+    initOpponents();
+  }, [track, initOpponents]);
 
   const startCountdown = useCallback(() => {
     let count = 3;
@@ -124,20 +181,7 @@ const GameCanvas: React.FC<GameCanvasProps> = ({ track, car, onFinish, onUpdate,
     return () => { window.removeEventListener('keydown', handleKeyDown); window.removeEventListener('keyup', handleKeyUp); };
   }, [resetTrack, startCountdown]);
 
-  const addParticle = (x: number, y: number, color: string, isExhaust = false, type = 'default') => {
-    particles.current.push({
-      x, y,
-      vx: isExhaust ? (Math.random() - 0.5) * 40 : (Math.random() - 0.5) * 200,
-      vy: isExhaust ? Math.random() * 80 : -Math.random() * 150,
-      life: isExhaust ? 0.4 : 0.8,
-      size: isExhaust ? 3 + Math.random() * 5 : 2 + Math.random() * 3,
-      color,
-      alpha: 1,
-      type
-    });
-  };
-
-  const update = (dt: number) => {
+  const update = useCallback((dt: number) => {
     if (isPaused || stateRef.current.isFinished || (countdownRef.current && countdownRef.current !== 'GO!')) {
       audioService.updateEngine(0, stateRef.current.maxSpeed, false, false);
       return;
@@ -147,268 +191,355 @@ const GameCanvas: React.FC<GameCanvasProps> = ({ track, car, onFinish, onUpdate,
     s.time += dt;
     const playerSegment = Engine.findSegment(segments.current, s.distance + GAME_CONSTANTS.CAMERA_HEIGHT);
     const speedPct = s.speed / s.maxSpeed;
-    const dx = dt * (2.5 + stats.handling * 0.2) * speedPct;
+    const dx = dt * (3.0 + stats.handling * 0.3) * speedPct;
 
     let targetSteering = 0;
-    if (keys.current['ArrowLeft'] || keys.current['KeyA']) { s.position -= dx; targetSteering = -0.6; }
-    if (keys.current['ArrowRight'] || keys.current['KeyD']) { s.position += dx; targetSteering = 0.6; }
-    s.steeringAngle += (targetSteering - s.steeringAngle) * 0.15;
+    if (keys.current['ArrowLeft'] || keys.current['KeyA']) { s.position -= dx; targetSteering = -0.7; }
+    if (keys.current['ArrowRight'] || keys.current['KeyD']) { s.position += dx; targetSteering = 0.7; }
 
-    s.position -= dx * speedPct * playerSegment.curve * (GAME_CONSTANTS.CENTRIFUGAL / (1 + stats.aero * 0.05));
+    s.steeringAngle += (targetSteering - s.steeringAngle) * dt * 8;
+    s.position -= (speedPct * dt * playerSegment.curve * GAME_CONSTANTS.CENTRIFUGAL);
 
-    const barrierLimit = 1.15;
-    if (Math.abs(s.position) > barrierLimit && s.speed > 1000) {
-      const collisionIntensity = (Math.abs(s.position) - barrierLimit) * (s.speed / 500);
-      s.damage = Math.min(100, s.damage + collisionIntensity * dt * 5);
-      s.speed *= 0.985;
-      if (Math.random() > 0.4) addParticle(GAME_CONSTANTS.WIDTH / 2 + (s.position > 0 ? 90 : -90), GAME_CONSTANTS.HEIGHT - 40, '#FFA500', false, 'spark');
-    }
+    // Camera inertia and vibration logic
+    cameraInertiaX.current += (s.steeringAngle * 60 - cameraInertiaX.current) * dt * 4;
+    fovWarp.current += ((1 + speedPct * 0.45) - fovWarp.current) * dt * 2;
+    
+    // Engine vibration at high speeds and RPM
+    cameraVibration.current = (speedPct * 2.5) + (s.isTurboActive ? 4 : 0);
 
-    const damageFactor = s.damage / 100;
-    const finalMaxSpeed = (GAME_CONSTANTS.MAX_SPEED + (stats.engine * 400) + (stats.aero * 100)) * (1 - damageFactor * 0.4);
-    const finalAccel = (GAME_CONSTANTS.ACCEL + (stats.engine * 200) + (stats.boost * 100)) * (1 - damageFactor * 0.3);
+    const accelerating = keys.current['ArrowUp'] || keys.current['KeyW'];
+    const braking = keys.current['ArrowDown'] || keys.current['KeyS'];
+    const turbo = !!(keys.current['Space'] && s.turboCharge > 0);
 
-    const isBraking = keys.current['ArrowDown'] || keys.current['KeyS'];
-    if (keys.current['ArrowUp'] || keys.current['KeyW']) { s.speed += finalAccel * dt; }
-    else if (isBraking) { s.speed += (GAME_CONSTANTS.BRAKING - (stats.brakes * 600)) * dt; if (s.speed > 500) addParticle(GAME_CONSTANTS.WIDTH / 2 + (Math.random() - 0.5) * 60, GAME_CONSTANTS.HEIGHT - 30, '#FF4500'); }
-    else { s.speed += GAME_CONSTANTS.DECEL * dt; }
-
-    if ((s.position < -1 || s.position > 1) && s.speed > 1000) {
-      s.speed += (GAME_CONSTANTS.OFF_ROAD_DECEL / (1 + stats.tires * 0.1)) * dt;
-      addParticle(GAME_CONSTANTS.WIDTH / 2 + (s.position > 0 ? 80 : -80), GAME_CONSTANTS.HEIGHT - 30, track.colors.grass);
-    }
-
-    const isTurbo = !!(keys.current['Space'] && s.turboCharge > 0);
-    if (isTurbo) {
-      s.speed += finalAccel * (1.3 + (stats.boost * 0.15)) * dt;
-      s.turboCharge -= (25 - stats.boost) * dt;
-      s.isTurboActive = true;
-      addParticle(GAME_CONSTANTS.WIDTH / 2 + (Math.random() - 0.5) * 15, GAME_CONSTANTS.HEIGHT - 20, '#00E5FF', true);
+    // Physics
+    if (accelerating) {
+      s.speed += (s.acceleration * (turbo ? 1.6 : 1)) * dt;
+      // Add subtle acceleration shake
+      if (s.speed < s.maxSpeed * 0.4) s.shake = Math.max(s.shake, 2);
+    } else if (braking) {
+      s.speed += (GAME_CONSTANTS.BRAKING * 1.5) * dt;
     } else {
-      s.isTurboActive = false;
-      if (s.turboCharge < 100) s.turboCharge += (4 + stats.boost * 0.2) * dt;
+      s.speed += GAME_CONSTANTS.DECEL * dt;
     }
 
-    s.position = Math.max(-3, Math.min(3, s.position));
-    s.speed = Math.max(0, Math.min(s.speed, finalMaxSpeed));
+    // Turbo VFX
+    if (turbo) {
+      s.turboCharge = Math.max(0, s.turboCharge - dt * 25);
+      s.isTurboActive = true;
+      if (Math.random() > 0.4) {
+        addParticle(GAME_CONSTANTS.WIDTH / 2 + (Math.random() - 0.5) * 40, GAME_CONSTANTS.HEIGHT - 80, '#00FFFF', 'exhaust', { vy: 200, life: 0.3, size: 5 });
+      }
+    } else {
+      s.turboCharge = Math.min(100, s.turboCharge + dt * 5);
+      s.isTurboActive = false;
+    }
+
+    // Tire Smoke & Dirt Logic
+    const isBurnout = accelerating && s.speed < 4000;
+    const isDrifting = Math.abs(s.steeringAngle) > 0.5 && s.speed > 6000;
+    const isOffRoad = (s.position < -1.1 || s.position > 1.1);
+
+    if ((isBurnout || isDrifting) && !isPaused) {
+      const smokeColor = isOffRoad ? track.colors.grass : '#DDDDDD';
+      const particleType = isOffRoad ? 'dirt' : 'smoke';
+      // Left wheel smoke
+      addParticle(GAME_CONSTANTS.WIDTH / 2 - 60, GAME_CONSTANTS.HEIGHT - 70, smokeColor, particleType, { alpha: 0.4, size: 8 + Math.random() * 15 });
+      // Right wheel smoke
+      addParticle(GAME_CONSTANTS.WIDTH / 2 + 60, GAME_CONSTANTS.HEIGHT - 70, smokeColor, particleType, { alpha: 0.4, size: 8 + Math.random() * 15 });
+    }
+
+    if (isOffRoad && s.speed > 1000) {
+      s.speed += GAME_CONSTANTS.OFF_ROAD_DECEL * dt;
+      s.damage = Math.min(100, s.damage + dt * 2);
+      s.shake = Math.max(s.shake, 3);
+    }
+
+    s.speed = Math.max(0, Math.min(s.speed, turbo ? s.maxSpeed * 1.15 : s.maxSpeed));
     s.distance += s.speed * dt;
-    s.shake = ((s.speed / s.maxSpeed) * 3.5 / (1 + stats.suspension * 0.2)) + (damageFactor * 5);
 
-    const gearSteps = 8;
-    const currentGear = Math.max(1, Math.min(gearSteps, Math.floor((s.speed / finalMaxSpeed) * (gearSteps - 1)) + 1));
-    s.gear = currentGear;
-    s.rpm = 800 + ((s.speed % (finalMaxSpeed / gearSteps)) / (finalMaxSpeed / gearSteps)) * 14200;
+    const currentGear = Math.min(8, Math.floor((s.speed / s.maxSpeed) * 7.5) + 1);
+    if (currentGear !== s.gear) {
+        audioService.playGearShift();
+        s.gear = currentGear;
+    }
+    s.rpm = 800 + ((s.speed % (s.maxSpeed / 8)) / (s.maxSpeed / 8)) * 14000;
 
-    if (s.damage > 40 && Math.random() > 0.8) addParticle(GAME_CONSTANTS.WIDTH / 2, GAME_CONSTANTS.HEIGHT - 60, s.damage > 75 ? '#333' : '#999', true, 'smoke');
+    // AI logic
+    s.opponents?.forEach((opt: any) => {
+        opt.distance += opt.speed * dt;
+        opt.laneChangeTimer -= dt;
+        if (opt.laneChangeTimer <= 0) {
+           opt.targetPosition = (Math.random() - 0.5) * 1.8;
+           opt.laneChangeTimer = 4 + Math.random() * 8;
+        }
+        opt.position += (opt.targetPosition - opt.position) * dt * 0.5;
+        if (Math.abs(s.distance - opt.distance) < 400 && Math.abs(s.position - opt.position) < 0.35) {
+           s.speed *= 0.85;
+           s.damage = Math.min(100, s.damage + 5);
+           s.shake = 25; // Large shake on impact
+           audioService.playBeep();
+        }
+    });
 
-    audioService.updateEngine(s.speed, finalMaxSpeed, isBraking, isTurbo);
-    if (currentGear !== lastGear.current) { audioService.playGearShift(); lastGear.current = currentGear; }
+    // Heat Haze Generation
+    heatHazeTimer.current += dt;
+    if (s.speed > 0 && Math.random() > 0.3) {
+      addParticle(GAME_CONSTANTS.WIDTH / 2, GAME_CONSTANTS.HEIGHT - 85, 'rgba(255,255,255,0.05)', 'heat', { 
+        vy: -100 - Math.random() * 100, 
+        vx: (Math.random() - 0.5) * 20, 
+        size: 15 + Math.random() * 25, 
+        life: 0.5 
+      });
+    }
 
-    particles.current.forEach(p => { p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt; p.alpha = Math.max(0, p.life / 0.8); });
-    particles.current = particles.current.filter(p => p.life > 0);
-    onUpdate({ ...s });
     if (s.distance >= trackLength.current) { s.isFinished = true; onFinish(s); }
-  };
+    onUpdate({ ...s });
+    audioService.updateEngine(s.speed, s.maxSpeed, braking, s.isTurboActive);
+  }, [isPaused, onFinish, onUpdate, stats, trackLength, track.colors.grass, addParticle]);
 
-  const drawDetailedCar = (ctx: CanvasRenderingContext2D, car: Car, state: RaceState) => {
-    const x = GAME_CONSTANTS.WIDTH / 2;
-    const y = GAME_CONSTANTS.HEIGHT - 100;
-    const bounce = Math.sin(Date.now() / 40) * (1 + (state.speed / state.maxSpeed) * 4);
-    const dmg = state.damage;
+  const draw3DCar = useCallback((ctx: CanvasRenderingContext2D, carColor: string, x: number, y: number, state: RaceState, isPlayer: boolean) => {
     const steer = state.steeringAngle;
+    const speedPct = state.speed / state.maxSpeed;
+    const roll = steer * 0.15; // Body roll
+    const tilt = speedPct * 0.05; // Pitch
 
     ctx.save();
-    ctx.translate(x + (Math.random() - 0.5) * state.shake, y + bounce);
-    ctx.rotate(steer * 8 * Math.PI / 180);
-
+    ctx.translate(x, y);
+    
+    const cinematicScale = isPlayer ? 1.0 + speedPct * 0.06 : 1.0;
+    ctx.scale(cinematicScale, cinematicScale);
+    
     // Shadow
-    ctx.fillStyle = 'rgba(0,0,0,0.4)';
+    ctx.fillStyle = 'rgba(0,0,0,0.5)';
     ctx.beginPath();
-    ctx.ellipse(0, 60, 100, 30, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 15, 125, 45, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    const drawTire = (tx: number, ty: number, isFront = false) => {
-      ctx.save();
-      ctx.translate(tx, ty);
-      if (isFront) ctx.rotate(steer * 0.3);
-      // Main Tire
-      ctx.fillStyle = '#0a0a0a';
+    const drawComponent = (color: string, points: [number, number][], isGlow = false) => {
+      ctx.fillStyle = color;
+      if (isGlow) {
+        ctx.shadowBlur = 15;
+        ctx.shadowColor = color;
+      }
       ctx.beginPath();
-      ctx.roundRect(-16, -26, 32, 52, 6);
+      ctx.moveTo(points[0][0], points[0][1]);
+      for (let i = 1; i < points.length; i++) ctx.lineTo(points[i][0], points[i][1]);
+      ctx.closePath();
       ctx.fill();
-      // Rim
-      ctx.strokeStyle = car.color;
-      ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.arc(0, 0, 15, 0, Math.PI * 2); ctx.stroke();
-      ctx.fillStyle = '#111';
-      ctx.beginPath(); ctx.arc(0, 0, 8, 0, Math.PI * 2); ctx.fill();
-      ctx.restore();
+      ctx.shadowBlur = 0;
+      
+      const grad = ctx.createLinearGradient(-50, -20, 50, 20);
+      grad.addColorStop(0, 'rgba(255,255,255,0.2)');
+      grad.addColorStop(0.5, 'rgba(255,255,255,0)');
+      grad.addColorStop(1, 'rgba(0,0,0,0.3)');
+      ctx.fillStyle = grad;
+      ctx.fill();
     };
 
-    // Rear Tires
-    drawTire(-60, 30);
-    drawTire(60, 30);
-
-    // Front Tires
-    drawTire(-55, -45, true);
-    drawTire(55, -45, true);
-
-    // Main Chassis Base
-    ctx.fillStyle = '#111';
-    ctx.beginPath();
-    ctx.moveTo(-45, 45); ctx.lineTo(45, 45); ctx.lineTo(15, -95); ctx.lineTo(-15, -95);
-    ctx.closePath();
-    ctx.fill();
-
-    // Bodywork (Color)
-    ctx.fillStyle = car.color;
-    ctx.beginPath();
-    ctx.moveTo(-32, 40);
-    ctx.bezierCurveTo(-35, -20, -18, -80, -12, -90);
-    ctx.lineTo(12, -90);
-    ctx.bezierCurveTo(18, -80, 35, -20, 32, 40);
-    ctx.fill();
-
-    // Sidepods
-    ctx.fillStyle = '#080808';
-    ctx.beginPath();
-    ctx.ellipse(-28, -10, 18, 40, 0.1, 0, Math.PI * 2);
-    ctx.ellipse(28, -10, 18, 40, -0.1, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = car.color;
-    ctx.beginPath();
-    ctx.ellipse(-28, -10, 15, 35, 0.1, 0, Math.PI * 2);
-    ctx.ellipse(28, -10, 15, 35, -0.1, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Cockpit & Halo
-    ctx.fillStyle = '#000';
-    ctx.beginPath();
-    ctx.ellipse(0, -35, 12, 25, 0, 0, Math.PI * 2);
-    ctx.fill();
-    // Halo bar
-    ctx.strokeStyle = '#1a1a1a';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.moveTo(-14, -40); ctx.quadraticCurveTo(0, -75, 14, -40);
-    ctx.stroke();
+    ctx.rotate(roll);
+    ctx.translate(0, tilt * 25);
 
     // Rear Wing
-    const wingW = 75 + stats.aero * 2;
-    ctx.fillStyle = '#050505';
-    ctx.fillRect(-wingW/2, 45, wingW, 18);
-    ctx.fillStyle = car.color;
-    ctx.fillRect(-wingW/2, 48, wingW, 4);
+    drawComponent('#0a0a0a', [[-72, -45], [72, -45], [72, -58], [-72, -58]]);
+    ctx.fillStyle = carColor; ctx.fillRect(-72, -55, 144, 3);
+
+    // Main Body
+    drawComponent(carColor, [[-38, 35], [38, 35], [22, -75], [-22, -75]]);
+
+    // Sidepods
+    const sidepodCol = '#151515';
+    drawComponent(sidepodCol, [[-48, 25], [-32, 25], [-18, -45], [-45, -15]]); 
+    drawComponent(sidepodCol, [[48, 25], [32, 25], [18, -45], [45, -15]]);
+
+    // Nose
+    drawComponent(carColor, [[-14, -65], [14, -65], [9, -115], [-9, -115]]);
 
     // Front Wing
-    const fWingW = 85 + steer * 10;
-    ctx.save();
-    ctx.translate(steer * 5, -95);
-    ctx.fillStyle = '#0a0a0a';
-    // If damaged, make wing look bent
-    if (dmg > 50) ctx.rotate(0.1);
-    ctx.fillRect(-fWingW/2, 0, fWingW, 14);
-    ctx.fillStyle = car.color;
-    ctx.fillRect(-fWingW/2, 4, fWingW, 3);
-    ctx.restore();
+    drawComponent('#050505', [[-90, -110], [90, -110], [90, -122], [-90, -122]]);
+    ctx.fillStyle = carColor; ctx.fillRect(-90, -118, 180, 2);
 
-    // Carbon fiber damage effects
-    if (dmg > 20) {
-      ctx.strokeStyle = 'rgba(0,0,0,0.6)';
-      ctx.lineWidth = 2;
-      for (let i = 0; i < dmg / 10; i++) {
-        const dx = (Math.random() - 0.5) * 60;
-        const dy = (Math.random() - 0.5) * 100;
-        ctx.beginPath(); ctx.moveTo(dx, dy); ctx.lineTo(dx + 10, dy + 10); ctx.stroke();
-      }
+    // Wheels
+    const drawWheel = (wx: number, wy: number, isFront: boolean) => {
+        ctx.save();
+        ctx.translate(wx, wy);
+        if (isFront) ctx.rotate(steer * 0.45);
+        ctx.fillStyle = '#0a0a0a';
+        ctx.beginPath();
+        ctx.roundRect(-20, -30, 40, 60, 10);
+        ctx.fill();
+        // Sidewall details
+        ctx.strokeStyle = '#222'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(0, 0, 18, 0, Math.PI * 2); ctx.stroke();
+        // Rim
+        ctx.strokeStyle = carColor; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.arc(0, 0, 12, 0, Math.PI * 2); ctx.stroke();
+        ctx.restore();
+    };
+
+    drawWheel(-65, 12, false);
+    drawWheel(65, 12, false);
+    drawWheel(-58, -90, true);
+    drawWheel(58, -90, true);
+
+    // Engine Exhaust Glow
+    if (state.speed > 1000) {
+      const heatFactor = (state.rpm / 14000) * 0.6 + (state.isTurboActive ? 0.4 : 0);
+      ctx.fillStyle = `rgba(255, 69, 0, ${heatFactor})`;
+      ctx.beginPath(); ctx.arc(0, 32, 8, 0, Math.PI * 2); ctx.fill();
     }
 
     ctx.restore();
-  };
+  }, []);
 
-  const draw = () => {
+  const render = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) return;
 
     const s = stateRef.current;
     const speedPct = s.speed / s.maxSpeed;
 
-    // Enhanced Motion Blur Effect
-    if (speedPct > 0.75) {
-      ctx.fillStyle = 'rgba(0,0,0,0.15)';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-    } else {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-    }
+    // Apply overall camera vibration based on speed and s.shake
+    const totalShakeX = (s.shake > 0 ? (Math.random() - 0.5) * s.shake : 0) + (Math.random() - 0.5) * cameraVibration.current;
+    const totalShakeY = (s.shake > 0 ? (Math.random() - 0.5) * s.shake : 0) + (Math.random() - 0.5) * cameraVibration.current;
+    
+    if (s.shake > 0) s.shake *= 0.92; // Decay impact shake
+
+    ctx.save();
+    ctx.translate(totalShakeX, totalShakeY);
+
+    // Background Layer
+    ctx.fillStyle = track.colors.sky;
+    ctx.fillRect(-50, -50, canvas.width + 100, canvas.height + 100);
 
     const baseSegment = Engine.findSegment(segments.current, s.distance);
-    const basePercent = (s.distance % GAME_CONSTANTS.SEGMENT_LENGTH) / GAME_CONSTANTS.SEGMENT_LENGTH;
-    const playerY = Engine.easeInOut(baseSegment.world.y, Engine.findSegment(segments.current, baseSegment.index + 1).world.y, basePercent);
-    
-    let x = 0;
-    let dx = -(baseSegment.curve * basePercent);
-
-    // Sky
-    const skyGrad = ctx.createLinearGradient(0, 0, 0, canvas.height / 2);
-    skyGrad.addColorStop(0, track.colors.sky);
-    skyGrad.addColorStop(1, track.type === TrackType.NIGHT ? '#0a0a1a' : '#E1E1E1');
-    ctx.fillStyle = skyGrad; ctx.fillRect(0, 0, canvas.width, canvas.height / 2);
-
-    // Dynamic Speed Lines
-    if (speedPct > 0.6) {
-       ctx.strokeStyle = `rgba(255,255,255,${(speedPct - 0.6) * 0.3})`;
-       ctx.lineWidth = 1.5;
-       for(let i=0; i<20; i++) {
-         const sx = Math.random() * canvas.width;
-         const sy = Math.random() * canvas.height;
-         const len = 40 + Math.random() * 150 * speedPct;
-         ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(sx + (sx - canvas.width/2) * 0.15, sy + (sy - canvas.height/2) * 0.15); ctx.stroke();
-       }
-    }
+    const playerPercent = (s.distance % GAME_CONSTANTS.SEGMENT_LENGTH) / GAME_CONSTANTS.SEGMENT_LENGTH;
+    const playerY = Engine.easeInOut(baseSegment.world.y, Engine.findSegment(segments.current, s.distance + GAME_CONSTANTS.SEGMENT_LENGTH).world.y, playerPercent);
 
     let maxy = canvas.height;
+    let x = 0;
+    let dx = -(baseSegment.curve * playerPercent);
+
+    // Render Track Segments
     for (let n = 0; n < GAME_CONSTANTS.DRAW_DISTANCE; n++) {
       const segment = segments.current[(baseSegment.index + n) % segments.current.length];
-      segment.looped = segment.index < baseSegment.index;
-      segment.fog = Engine.exponentialFog(n / GAME_CONSTANTS.DRAW_DISTANCE, 4);
+      const looped = segment.index < baseSegment.index;
+      
+      const dynamicCameraDepth = GAME_CONSTANTS.CAMERA_DEPTH * fovWarp.current;
+      Engine.project(segment, (s.position * GAME_CONSTANTS.ROAD_WIDTH - x) + cameraInertiaX.current, playerY + GAME_CONSTANTS.CAMERA_HEIGHT, s.distance - (looped ? trackLength.current : 0), dynamicCameraDepth, canvas.width, canvas.height, GAME_CONSTANTS.ROAD_WIDTH);
 
-      Engine.project(segment, (s.position * GAME_CONSTANTS.ROAD_WIDTH) - x, playerY + GAME_CONSTANTS.CAMERA_HEIGHT, s.distance - (segment.looped ? trackLength.current : 0), GAME_CONSTANTS.CAMERA_DEPTH, canvas.width, canvas.height, GAME_CONSTANTS.ROAD_WIDTH);
-      x = x + dx; dx = dx + segment.curve;
-      if ((segment.camera.z <= GAME_CONSTANTS.CAMERA_DEPTH) || (segment.screen.y >= maxy)) continue;
-      if (n > 0) {
-        const prev = segments.current[(baseSegment.index + n - 1) % segments.current.length];
-        Engine.renderSegment(ctx, canvas.width, GAME_CONSTANTS.LANES, prev.screen.x, prev.screen.y, prev.screen.w, segment.screen.x, segment.screen.y, segment.screen.w, segment.fog, segment.color);
-      }
+      x = x + dx;
+      dx = dx + segment.curve;
+
+      if (segment.camera.z <= dynamicCameraDepth || segment.screen.y >= maxy) continue;
+
+      const prev = segments.current[(segment.index + segments.current.length - 1) % segments.current.length];
+      Engine.renderSegment(ctx, canvas.width, GAME_CONSTANTS.LANES, prev.screen.x, prev.screen.y, prev.screen.w, segment.screen.x, segment.screen.y, segment.screen.w, Engine.exponentialFog(n / GAME_CONSTANTS.DRAW_DISTANCE, 5), segment.color);
+
       maxy = segment.screen.y;
     }
 
+    // Render Sprites and AI
     for (let n = GAME_CONSTANTS.DRAW_DISTANCE - 1; n > 0; n--) {
       const segment = segments.current[(baseSegment.index + n) % segments.current.length];
       segment.sprites.forEach((sprite: any) => {
         const scale = segment.screen.scale;
-        const destX = segment.screen.x + (scale * sprite.x * canvas.width / 2);
-        Engine.renderSprite(ctx, canvas.width, canvas.height, 1, GAME_CONSTANTS.ROAD_WIDTH, sprite, scale, destX, segment.screen.y, (sprite.x < 0 ? -1 : 0), -1, segment.clip);
+        const destX = segment.screen.x + (scale * sprite.x * GAME_CONSTANTS.ROAD_WIDTH * canvas.width / 2);
+        Engine.renderSprite(ctx, canvas.width, canvas.height, 1, GAME_CONSTANTS.ROAD_WIDTH, sprite, scale, destX, segment.screen.y, -0.5, -1, 0);
+      });
+
+      s.opponents?.forEach(opt => {
+        const optSeg = Engine.findSegment(segments.current, opt.distance);
+        if (optSeg.index === segment.index) {
+          const scale = segment.screen.scale;
+          const destX = segment.screen.x + (scale * opt.position * GAME_CONSTANTS.ROAD_WIDTH * canvas.width / 2);
+          if (scale > 0.05) {
+            draw3DCar(ctx, opt.color, destX, segment.screen.y, opt as any, false);
+          }
+        }
       });
     }
 
-    // Particle Rendering
-    particles.current.forEach(p => { ctx.globalAlpha = p.alpha; ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2); ctx.fill(); });
-    ctx.globalAlpha = 1.0;
+    // Heat Haze Rendering (Distortion Blobs)
+    particles.current.forEach((p) => {
+      if (p.type === 'heat') {
+        const wobbleX = Math.sin(p.wobble! + heatHazeTimer.current * 10) * 10;
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        const grad = ctx.createRadialGradient(p.x + wobbleX, p.y, 0, p.x + wobbleX, p.y, p.size);
+        grad.addColorStop(0, `rgba(255,255,255,${0.08 * (p.life / p.maxLife)})`);
+        grad.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath(); ctx.arc(p.x + wobbleX, p.y, p.size, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+    });
 
-    drawDetailedCar(ctx, car, s);
-  };
+    // Player Car
+    draw3DCar(ctx, car.color, canvas.width / 2, canvas.height - 110, s, true);
 
-  const loop = () => { update(GAME_CONSTANTS.STEP); draw(); requestRef.current = requestAnimationFrame(loop); };
-  useEffect(() => { requestRef.current = requestAnimationFrame(loop); return () => cancelAnimationFrame(requestRef.current!); }, [track, car, isPaused]);
+    // Particles (Smoke, Exhaust, Dirt)
+    particles.current.forEach((p, i) => {
+      p.x += p.vx * 0.016; p.y += p.vy * 0.016; p.life -= 0.016; 
+      const alpha = Math.max(0, p.life / p.maxLife);
+      
+      if (p.life <= 0) {
+        particles.current.splice(i, 1);
+      } else if (p.type !== 'heat') {
+        ctx.save();
+        ctx.globalAlpha = alpha * (p.alpha || 1);
+        ctx.fillStyle = p.color;
+        
+        if (p.type === 'smoke' || p.type === 'dirt') {
+          // Softer smoke shapes
+          const wobbleX = Math.sin(p.wobble! + heatHazeTimer.current * 5) * 5;
+          ctx.beginPath();
+          ctx.arc(p.x + wobbleX, p.y, p.size * (1 + (1 - alpha) * 2), 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+    });
+
+    // Post-Processing Speed Lines
+    if (speedPct > 0.75) {
+       ctx.strokeStyle = `rgba(255,255,255,${(speedPct - 0.75) * 0.5})`;
+       ctx.lineWidth = 1.5;
+       for(let i=0; i<20; i++) {
+         const lx = Math.random() * canvas.width;
+         const ly = Math.random() * canvas.height;
+         const dx = (lx - canvas.width/2) * 0.25;
+         const dy = (ly - canvas.height/2) * 0.25;
+         ctx.beginPath(); ctx.moveTo(lx, ly); ctx.lineTo(lx + dx, ly + dy); ctx.stroke();
+       }
+    }
+
+    ctx.restore();
+    requestRef.current = requestAnimationFrame(render);
+  }, [car, track, draw3DCar]);
+
+  useEffect(() => {
+    const loop = () => { update(GAME_CONSTANTS.STEP); render(); };
+    requestRef.current = requestAnimationFrame(loop);
+    return () => { if (requestRef.current) cancelAnimationFrame(requestRef.current); };
+  }, [update, render]);
 
   return (
-    <div className="relative w-full h-full flex items-center justify-center bg-black overflow-hidden">
-      <canvas ref={canvasRef} width={GAME_CONSTANTS.WIDTH} height={GAME_CONSTANTS.HEIGHT} className="max-w-full max-h-full object-contain" />
-      {countdown !== null && (
-        <div className="absolute inset-0 flex items-center justify-center pointer-events-none animate-in zoom-in fade-in duration-300">
-          <h1 className={`text-[12rem] font-black italic font-racing drop-shadow-[0_0_50px_rgba(0,0,0,0.5)] ${countdown === 'GO!' ? 'text-green-500 scale-125' : 'text-red-600'}`}>
+    <div className="relative w-full h-full bg-black flex items-center justify-center">
+      <canvas
+        ref={canvasRef}
+        width={GAME_CONSTANTS.WIDTH}
+        height={GAME_CONSTANTS.HEIGHT}
+        className="w-full h-full object-contain chromatic-aberration"
+      />
+      {countdown && (
+        <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+          <h1 className="text-[12rem] font-black italic font-racing text-red-600 drop-shadow-[0_0_50px_rgba(0,0,0,1)] animate-pulse">
             {countdown}
           </h1>
         </div>

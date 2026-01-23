@@ -46,6 +46,17 @@ export interface Track {
   };
 }
 
+export interface OpponentState {
+  id: string;
+  name: string;
+  color: string;
+  distance: number;
+  position: number;
+  speed: number;
+  steeringAngle: number;
+  isPassed: boolean;
+}
+
 export interface RaceState {
   distance: number;
   speed: number;
@@ -62,5 +73,6 @@ export interface RaceState {
   shake: number;
   rpm: number;
   gear: number;
-  damage: number; // New: Damage percentage (0-100)
+  damage: number;
+  opponents?: OpponentState[];
 }

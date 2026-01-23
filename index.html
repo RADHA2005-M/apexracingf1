@@ -12,7 +12,7 @@
         body {
             margin: 0;
             overflow: hidden;
-            background-color: #050505;
+            background-color: #020202;
             color: white;
             font-family: 'Inter', sans-serif;
         }
@@ -24,6 +24,22 @@
             touch-action: none;
         }
 
+        /* Cinematic Effects */
+        .vignette {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            box-shadow: inset 0 0 150px rgba(0,0,0,0.8);
+            pointer-events: none;
+            z-index: 40;
+        }
+
+        .chromatic-aberration {
+            filter: url(#chromatic);
+        }
+
         @keyframes pulse-red {
             0% { transform: scale(1); box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.7); }
             70% { transform: scale(1.05); box-shadow: 0 0 0 20px rgba(220, 38, 38, 0); }
@@ -33,10 +49,6 @@
             animation: pulse-red 2s infinite;
         }
 
-        @keyframes scanline {
-            0% { transform: translateY(-100%); }
-            100% { transform: translateY(100%); }
-        }
         .scanlines::after {
             content: "";
             position: absolute;
@@ -44,21 +56,10 @@
             left: 0;
             width: 100%;
             height: 100%;
-            background: linear-gradient(to bottom, transparent 50%, rgba(0, 0, 0, 0.1) 51%);
-            background-size: 100% 4px;
+            background: linear-gradient(to bottom, transparent 50%, rgba(0, 0, 0, 0.05) 51%);
+            background-size: 100% 2px;
             pointer-events: none;
             z-index: 50;
-        }
-        .scanline-effect {
-            position: absolute;
-            top: 0;
-            left: 0;
-            width: 100%;
-            height: 100px;
-            background: linear-gradient(to bottom, transparent, rgba(6, 182, 212, 0.05), transparent);
-            animation: scanline 8s linear infinite;
-            pointer-events: none;
-            z-index: 51;
         }
     </style>
 <script type="importmap">
@@ -73,8 +74,21 @@
 </script>
 </head>
 <body>
+    <!-- SVG Filter for Chromatic Aberration -->
+    <svg style="display: none;">
+      <filter id="chromatic">
+        <feColorMatrix type="matrix" values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="red"/>
+        <feOffset in="red" dx="2" dy="0" result="redOffset"/>
+        <feColorMatrix in="SourceGraphic" type="matrix" values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0" result="green"/>
+        <feColorMatrix in="SourceGraphic" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0" result="blue"/>
+        <feOffset in="blue" dx="-2" dy="0" result="blueOffset"/>
+        <feBlend in="redOffset" in2="green" mode="screen" result="temp"/>
+        <feBlend in="temp" in2="blueOffset" mode="screen"/>
+      </filter>
+    </svg>
+
     <div id="root" class="scanlines">
-        <div class="scanline-effect"></div>
+        <div class="vignette"></div>
     </div>
 </body>
 </html>

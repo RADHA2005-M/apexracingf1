@@ -105,6 +105,29 @@ export const CARS: Car[] = [
   }
 ];
 
+export const AI_DRIVERS = [
+  { name: 'V. Hamilton', color: '#632DE9' },
+  { name: 'M. Verstappen', color: '#102A83' },
+  { name: 'C. Leclerc', color: '#DC0000' },
+  { name: 'L. Norris', color: '#FF8700' },
+  { name: 'G. Russell', color: '#00D2BE' },
+  { name: 'F. Alonso', color: '#0090FF' },
+  { name: 'O. Piastri', color: '#FFB800' },
+  { name: 'K. Magnussen', color: '#FFFFFF' },
+  { name: 'N. Hulkenberg', color: '#FF0000' },
+  { name: 'A. Albon', color: '#005AFF' },
+  { name: 'P. Gasly', color: '#FF66B2' },
+  { name: 'E. Ocon', color: '#002D54' },
+  { name: 'Y. Tsunoda', color: '#000080' },
+  { name: 'L. Stroll', color: '#00352F' },
+  { name: 'V. Bottas', color: '#900000' },
+  { name: 'G. Zhou', color: '#005F5F' },
+  { name: 'S. Perez', color: '#00194F' },
+  { name: 'D. Ricciardo', color: '#FCE300' },
+  { name: 'L. Lawson', color: '#000000' },
+  { name: 'O. Bearman', color: '#E10600' }
+];
+
 export const GAME_CONSTANTS = {
   FPS: 60,
   STEP: 1 / 60,
