@@ -2,10 +2,9 @@
 import { GoogleGenAI } from "@google/genai";
 import { Track, Car, RaceState } from "../types";
 
-const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
-
 export async function getEngineerBriefing(track: Track, car: Car): Promise<string> {
   try {
+    const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
     const response = await ai.models.generateContent({
       model: 'gemini-3-flash-preview',
       contents: `You are a professional F1 Race Engineer. Provide a brief (max 40 words) technical briefing for the driver racing on ${track.name} (${track.type}) with the ${car.name}. Mention one key strategy regarding tires, aerodynamics, or engine management based on the track's difficulty: ${track.difficulty}.`,
@@ -19,6 +18,7 @@ export async function getEngineerBriefing(track: Track, car: Car): Promise<strin
 
 export async function getPostRaceCommentary(track: Track, state: RaceState): Promise<string> {
   try {
+    const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
     const avgSpeed = Math.floor(state.speed / 40);
     const damageLevel = state.damage > 50 ? "significant damage" : state.damage > 10 ? "minor scuffs" : "perfect condition";
     
@@ -28,12 +28,14 @@ export async function getPostRaceCommentary(track: Track, state: RaceState): Pro
     });
     return response.text?.trim() || `Incredible drive! Crossing the line with a solid performance.`;
   } catch (error) {
+    console.error("Gemini Commentary Error:", error);
     return `What a finish! A result to be proud of!`;
   }
 }
 
 export async function getStrategicAdvice(track: Track, car: Car, state: RaceState): Promise<string> {
   try {
+    const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
     const telemetry = {
       totalTime: state.time.toFixed(2),
       finalDamage: state.damage.toFixed(1),
@@ -53,6 +55,7 @@ export async function getStrategicAdvice(track: Track, car: Car, state: RaceStat
     });
     return response.text?.trim() || "Focus on cleaner lines to avoid chassis damage and utilize ERS more aggressively on the main straights.";
   } catch (error) {
+    console.error("Gemini Advice Error:", error);
     return "Maintain consistency in cornering and monitor brake temperatures under heavy load.";
   }
 }
